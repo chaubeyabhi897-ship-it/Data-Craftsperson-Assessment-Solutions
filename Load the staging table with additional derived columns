@@ -1,12 +1,3 @@
--- Load one member-profile batch into STAGING.STG_MEMBER_PROFILE.
--- Set the Snowflake session variable before running, for example:
---   SET MEMBER_BATCH_ID = 'member-profile-20240115';
--- Run once per batch; this is an append into staging.
---
--- RAW_RECORD is expected to retain the original line, including its D marker.
--- Both `D|...` and `|D|...` line prefixes are handled. The query handles both
--- the sample layout (no POST_CODE) and the documented layout (POST_CODE).
--- DOB accepts YYYYMMDD or MMDDYYYY; the sample value 03051985 is MMDDYYYY.
 
 INSERT INTO STAGING.STG_MEMBER_PROFILE (
     MEMBER_ID,
