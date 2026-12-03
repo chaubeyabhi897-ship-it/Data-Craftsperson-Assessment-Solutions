@@ -1,21 +1,4 @@
--- Route the latest staged member rows into the country-specific target tables.
--- Run in one Snowflake session after loading STAGING.STG_MEMBER_PROFILE, with
--- MEMBER_BATCH_ID set to the batch that was just loaded, for example:
---   SET MEMBER_BATCH_ID = 'member-profile-20240115';
---
--- The assessment has no source change timestamp. "Latest" is therefore the
--- most recently ingested source row, ordered by INGESTED_AT and then
--- STAGED_AT. SOURCE_FILE and SOURCE_ROW_NUMBER provide deterministic tie-breaks.
--- If the source later provides an effective/updated timestamp, use it first.
---
--- These statements cover the country codes and target tables in the DDL:
--- USA -> MEMBER_USA, IND -> MEMBER_INDIA, PHIL -> MEMBER_PHILIPPINES,
--- CAN -> MEMBER_CANADA, AU -> MEMBER_AUSTRALIA. Add a target and MERGE for
--- every additional country code before routing that country.
 
--- Only recompute winners for members touched by this batch, but rank each of
--- those members across all staged batches so a late-arriving older batch cannot
--- replace a newer staged record.
 CREATE OR REPLACE TEMPORARY TABLE STAGING.WRK_MEMBER_WINNERS AS
 WITH touched_members AS (
     SELECT DISTINCT MEMBER_ID
