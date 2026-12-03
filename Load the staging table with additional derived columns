@@ -1,0 +1,138 @@
+-- Load one member-profile batch into STAGING.STG_MEMBER_PROFILE.
+-- Set the Snowflake session variable before running, for example:
+--   SET MEMBER_BATCH_ID = 'member-profile-20240115';
+-- Run once per batch; this is an append into staging.
+--
+-- RAW_RECORD is expected to retain the original line, including its D marker.
+-- Both `D|...` and `|D|...` line prefixes are handled. The query handles both
+-- the sample layout (no POST_CODE) and the documented layout (POST_CODE).
+-- DOB accepts YYYYMMDD or MMDDYYYY; the sample value 03051985 is MMDDYYYY.
+
+INSERT INTO STAGING.STG_MEMBER_PROFILE (
+    MEMBER_ID,
+    MEMBER_NAME,
+    ENROLLMENT_DATE,
+    LAST_FLIGHT_DATE,
+    TIER_CODE,
+    AGENT_NAME,
+    STATE_CODE,
+    COUNTRY_CODE,
+    POST_CODE,
+    DATE_OF_BIRTH,
+    IS_ACTIVE,
+    AGE_YEARS,
+    AGE_AS_OF_DATE,
+    IS_STALE_MEMBER,
+    BATCH_ID,
+    SOURCE_FILE,
+    SOURCE_ROW_NUMBER,
+    INGESTED_AT
+)
+WITH raw_lines AS (
+    SELECT
+        LANDING_ROW_ID,
+        BATCH_ID,
+        SOURCE_FILE,
+        SOURCE_ROW_NUMBER,
+        INGESTED_AT,
+        TRIM(LEADING '|' FROM RAW_RECORD) AS DETAIL_LINE
+    FROM RAW.MEMBER_PROFILE_LANDING
+    WHERE BATCH_ID = $MEMBER_BATCH_ID
+      AND RECORD_TYPE = 'D'
+), tokenized AS (
+    SELECT
+        *,
+        ARRAY_SIZE(SPLIT(DETAIL_LINE, '|')) AS TOKEN_COUNT
+    FROM raw_lines
+), source_fields AS (
+    SELECT
+        LANDING_ROW_ID,
+        BATCH_ID,
+        SOURCE_FILE,
+        SOURCE_ROW_NUMBER,
+        INGESTED_AT,
+        NULLIF(TRIM(SPLIT_PART(DETAIL_LINE, '|', 3)), '') AS MEMBER_ID,
+        NULLIF(TRIM(SPLIT_PART(DETAIL_LINE, '|', 2)), '') AS MEMBER_NAME,
+        NULLIF(TRIM(SPLIT_PART(DETAIL_LINE, '|', 4)), '') AS ENROLLMENT_DATE_TEXT,
+        NULLIF(TRIM(SPLIT_PART(DETAIL_LINE, '|', 5)), '') AS LAST_FLIGHT_DATE_TEXT,
+        NULLIF(TRIM(SPLIT_PART(DETAIL_LINE, '|', 6)), '') AS TIER_CODE,
+        NULLIF(TRIM(SPLIT_PART(DETAIL_LINE, '|', 7)), '') AS AGENT_NAME,
+        NULLIF(TRIM(SPLIT_PART(DETAIL_LINE, '|', 8)), '') AS STATE_CODE,
+        NULLIF(TRIM(SPLIT_PART(DETAIL_LINE, '|', 9)), '') AS COUNTRY_CODE,
+        IFF(
+            TOKEN_COUNT >= 12,
+            NULLIF(TRIM(SPLIT_PART(DETAIL_LINE, '|', 10)), ''),
+            NULL
+        ) AS POST_CODE,
+        NULLIF(
+            TRIM(SPLIT_PART(DETAIL_LINE, '|', IFF(TOKEN_COUNT >= 12, 11, 10))),
+            ''
+        ) AS DOB_TEXT,
+        NULLIF(
+            TRIM(SPLIT_PART(DETAIL_LINE, '|', IFF(TOKEN_COUNT >= 12, 12, 11))),
+            ''
+        ) AS IS_ACTIVE
+    FROM tokenized
+), typed_rows AS (
+    SELECT
+        LANDING_ROW_ID,
+        BATCH_ID,
+        SOURCE_FILE,
+        SOURCE_ROW_NUMBER,
+        INGESTED_AT,
+        MEMBER_ID,
+        MEMBER_NAME,
+        TRY_TO_DATE(ENROLLMENT_DATE_TEXT, 'YYYYMMDD') AS ENROLLMENT_DATE,
+        TRY_TO_DATE(LAST_FLIGHT_DATE_TEXT, 'YYYYMMDD') AS LAST_FLIGHT_DATE,
+        TIER_CODE,
+        AGENT_NAME,
+        STATE_CODE,
+        COUNTRY_CODE,
+        POST_CODE,
+        COALESCE(
+            TRY_TO_DATE(DOB_TEXT, 'YYYYMMDD'),
+            TRY_TO_DATE(DOB_TEXT, 'MMDDYYYY')
+        ) AS DATE_OF_BIRTH,
+        IS_ACTIVE
+    FROM source_fields
+), derived_rows AS (
+    SELECT
+        *,
+        CURRENT_DATE() AS AGE_AS_OF_DATE
+    FROM typed_rows
+)
+SELECT
+    MEMBER_ID,
+    MEMBER_NAME,
+    ENROLLMENT_DATE,
+    LAST_FLIGHT_DATE,
+    TIER_CODE,
+    AGENT_NAME,
+    STATE_CODE,
+    COUNTRY_CODE,
+    POST_CODE,
+    DATE_OF_BIRTH,
+    IS_ACTIVE,
+    CASE
+        WHEN DATE_OF_BIRTH IS NULL THEN NULL
+        ELSE DATEDIFF(year, DATE_OF_BIRTH, AGE_AS_OF_DATE)
+             - IFF(
+                 DATEADD(
+                     year,
+                     DATEDIFF(year, DATE_OF_BIRTH, AGE_AS_OF_DATE),
+                     DATE_OF_BIRTH
+                 ) > AGE_AS_OF_DATE,
+                 1,
+                 0
+             )
+    END AS AGE_YEARS,
+    AGE_AS_OF_DATE,
+    CASE
+        WHEN LAST_FLIGHT_DATE IS NULL THEN NULL
+        ELSE DATEDIFF(day, LAST_FLIGHT_DATE, AGE_AS_OF_DATE) > 90
+    END AS IS_STALE_MEMBER,
+    BATCH_ID,
+    SOURCE_FILE,
+    SOURCE_ROW_NUMBER,
+    INGESTED_AT
+FROM derived_rows;
