@@ -1,18 +1,4 @@
--- Read-only data-quality checks for the SkyPoints pipeline.
--- Set both variables before running the relevant sections:
---   SET MEMBER_BATCH_ID = 'member-profile-20240115';
---   SET REDEMPTION_BATCH_ID = 'redemptions-20240115';
---
--- MEMBER_ID is treated as the stable member key for country moves. The
--- assessment labels MEMBER_NAME as a key; the name-duplicate query below is
--- retained as an audit check, but names should not be used to join records.
--- The source file specification lists POST_CODE while its sample rows omit
--- it, so raw detail rows with 11 tokens (no postal code) or 12 tokens (postal
--- code present), including the D marker, are accepted.
 
--- 1. Raw member row shape. Unexpected token counts, missing D markers, or
--- trailing delimiters can shift DOB/POST_CODE fields and should be fixed before
--- loading the profile staging table.
 WITH detail_shapes AS (
     SELECT
         SOURCE_FILE,
