@@ -1,22 +1,3 @@
--- SkyPoints member-profile and redemption-feed DDL (Snowflake)
--- Run after USE DATABASE <YOUR_DATABASE>; the schemas below are created in
--- the currently selected database.
---
--- Source-model notes from the assessment:
---   * Member files are pipe-delimited and contain H (header) / D (detail) rows.
---   * Redemption files are semi-structured JSON documents.
---   * The field specification includes POST_CODE, but the example detail rows
---     do not show a separate postal-code value. Confirm the producer's actual
---     column order before loading. POST_CODE is VARCHAR here to preserve
---     leading zeroes if the source does provide postal codes.
---   * The field table labels MEMBER_NAME as a key, while MEMBER_ID is the
---     stable identity needed to apply the latest-record-wins rule when a
---     member changes country. The target tables document MEMBER_ID as the key.
---     Snowflake standard-table primary keys are informational, so enforce
---     uniqueness in the load/validation process.
---   * AGE_YEARS and IS_STALE_MEMBER are ETL-populated values. AGE_AS_OF_DATE
---     records the date used to calculate age. A missing LAST_FLIGHT_DATE
---     should leave IS_STALE_MEMBER NULL until the business rule is confirmed.
 
 CREATE SCHEMA IF NOT EXISTS RAW;
 CREATE SCHEMA IF NOT EXISTS STAGING;
