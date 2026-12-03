@@ -42,10 +42,7 @@ SELECT
 FROM ranked_rows
 WHERE WINNER_RANK = 1;
 
--- Execute through this SELECT first. If it returns any rows, stop here and add
--- a target table and routing MERGE for every returned country code before
--- running the transaction below. Unsupported codes are excluded from the
--- MERGE sources so they are not misrouted.
+
 SELECT COUNTRY_CODE, COUNT(*) AS MEMBER_COUNT
 FROM STAGING.WRK_MEMBER_WINNERS
 WHERE COUNTRY_CODE IS NULL
@@ -53,9 +50,6 @@ WHERE COUNTRY_CODE IS NULL
 GROUP BY COUNTRY_CODE
 ORDER BY COUNTRY_CODE;
 
--- Each MERGE both removes a member from an old country's table and upserts the
--- winning row into the current country's table. The source has one row/member,
--- avoiding nondeterministic MERGE behavior.
 BEGIN TRANSACTION;
 
 MERGE INTO TARGET.MEMBER_USA AS T
