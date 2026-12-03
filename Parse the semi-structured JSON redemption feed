@@ -1,0 +1,150 @@
+-- Flatten the daily redemption JSON feed into one row per transaction, then
+-- show how to join those rows to the latest member profiles.
+-- Run in one Snowflake session after creating the DDL tables. Set the batch
+-- variable to the redemption batch that has landed, for example:
+--   SET REDEMPTION_BATCH_ID = 'redemptions-20240115';
+--
+-- The stage keeps the latest version of a transaction, keyed by
+-- (MEMBER_ID, PARTNER, TRANSACTION_ID). FEED_DATE and INGESTED_AT determine
+-- which feed version wins, so a later status update replaces the earlier row.
+
+CREATE OR REPLACE TEMPORARY TABLE STAGING.WRK_REDEMPTION_TRANSACTIONS AS
+WITH flattened AS (
+    SELECT
+        R.LANDING_ROW_ID,
+        R.BATCH_ID,
+        R.SOURCE_FILE,
+        R.INGESTED_AT,
+        F.INDEX AS REDEMPTION_INDEX,
+        R.RAW_PAYLOAD:member_id::VARCHAR AS MEMBER_ID,
+        R.RAW_PAYLOAD:feed_date::VARCHAR AS FEED_DATE_TEXT,
+        F.VALUE:txn_id::VARCHAR AS TRANSACTION_ID,
+        F.VALUE:txn_date::VARCHAR AS TRANSACTION_DATE_TEXT,
+        F.VALUE:partner::VARCHAR AS PARTNER,
+        TRY_TO_NUMBER(F.VALUE:miles_redeemed::VARCHAR) AS MILES_REDEEMED,
+        F.VALUE:status::VARCHAR AS STATUS
+    FROM RAW.REDEMPTION_FEED_LANDING AS R,
+         LATERAL FLATTEN(INPUT => R.RAW_PAYLOAD:redemptions) AS F
+    WHERE R.BATCH_ID = $REDEMPTION_BATCH_ID
+), typed AS (
+    SELECT
+        LANDING_ROW_ID,
+        BATCH_ID,
+        SOURCE_FILE,
+        INGESTED_AT,
+        REDEMPTION_INDEX,
+        MEMBER_ID,
+        TRY_TO_DATE(FEED_DATE_TEXT, 'YYYYMMDD') AS FEED_DATE,
+        TRANSACTION_ID,
+        TRY_TO_DATE(TRANSACTION_DATE_TEXT, 'YYYYMMDD') AS TRANSACTION_DATE,
+        PARTNER,
+        MILES_REDEEMED,
+        STATUS
+    FROM flattened
+), ranked AS (
+    SELECT
+        *,
+        ROW_NUMBER() OVER (
+            PARTITION BY MEMBER_ID, PARTNER, TRANSACTION_ID
+            ORDER BY
+                FEED_DATE DESC NULLS LAST,
+                INGESTED_AT DESC,
+                LANDING_ROW_ID DESC,
+                REDEMPTION_INDEX DESC
+        ) AS TRANSACTION_RANK
+    FROM typed
+)
+SELECT
+    MEMBER_ID,
+    FEED_DATE,
+    TRANSACTION_ID,
+    TRANSACTION_DATE,
+    PARTNER,
+    MILES_REDEEMED,
+    STATUS,
+    BATCH_ID,
+    SOURCE_FILE,
+    INGESTED_AT
+FROM ranked
+WHERE TRANSACTION_RANK = 1;
+
+-- Upsert transaction versions. Re-running the same batch is safe; an older
+-- feed version cannot replace a newer FEED_DATE / INGESTED_AT in staging.
+MERGE INTO STAGING.STG_REDEMPTION_TRANSACTION AS T
+USING STAGING.WRK_REDEMPTION_TRANSACTIONS AS S
+    ON  T.MEMBER_ID = S.MEMBER_ID
+    AND T.PARTNER = S.PARTNER
+    AND T.TRANSACTION_ID = S.TRANSACTION_ID
+WHEN MATCHED AND (
+       S.FEED_DATE > T.FEED_DATE
+    OR (S.FEED_DATE = T.FEED_DATE AND S.INGESTED_AT >= T.INGESTED_AT)
+) THEN UPDATE SET
+    T.FEED_DATE        = S.FEED_DATE,
+    T.TRANSACTION_DATE = S.TRANSACTION_DATE,
+    T.MILES_REDEEMED   = S.MILES_REDEEMED,
+    T.STATUS           = S.STATUS,
+    T.BATCH_ID         = S.BATCH_ID,
+    T.SOURCE_FILE      = S.SOURCE_FILE,
+    T.INGESTED_AT      = S.INGESTED_AT,
+    T.STAGED_AT        = CURRENT_TIMESTAMP()
+WHEN NOT MATCHED THEN INSERT (
+    MEMBER_ID,
+    FEED_DATE,
+    TRANSACTION_ID,
+    TRANSACTION_DATE,
+    PARTNER,
+    MILES_REDEEMED,
+    STATUS,
+    BATCH_ID,
+    SOURCE_FILE,
+    INGESTED_AT
+) VALUES (
+    S.MEMBER_ID,
+    S.FEED_DATE,
+    S.TRANSACTION_ID,
+    S.TRANSACTION_DATE,
+    S.PARTNER,
+    S.MILES_REDEEMED,
+    S.STATUS,
+    S.BATCH_ID,
+    S.SOURCE_FILE,
+    S.INGESTED_AT
+);
+
+-- Join example: the transaction table is one row per redemption, while the
+-- country targets hold each member's current profile. MEMBER_ID is the stable
+-- join key; joining to names is unsafe, and joining to all staging snapshots
+-- would duplicate transaction rows.
+WITH current_members AS (
+    SELECT MEMBER_ID, MEMBER_NAME, COUNTRY_CODE, TIER_CODE
+    FROM TARGET.MEMBER_USA
+    UNION ALL
+    SELECT MEMBER_ID, MEMBER_NAME, COUNTRY_CODE, TIER_CODE
+    FROM TARGET.MEMBER_INDIA
+    UNION ALL
+    SELECT MEMBER_ID, MEMBER_NAME, COUNTRY_CODE, TIER_CODE
+    FROM TARGET.MEMBER_PHILIPPINES
+    UNION ALL
+    SELECT MEMBER_ID, MEMBER_NAME, COUNTRY_CODE, TIER_CODE
+    FROM TARGET.MEMBER_CANADA
+    UNION ALL
+    SELECT MEMBER_ID, MEMBER_NAME, COUNTRY_CODE, TIER_CODE
+    FROM TARGET.MEMBER_AUSTRALIA
+)
+SELECT
+    M.MEMBER_ID,
+    M.MEMBER_NAME,
+    M.COUNTRY_CODE AS CURRENT_COUNTRY_CODE,
+    M.TIER_CODE,
+    R.TRANSACTION_ID,
+    R.TRANSACTION_DATE,
+    R.PARTNER,
+    R.MILES_REDEEMED,
+    R.STATUS
+FROM STAGING.STG_REDEMPTION_TRANSACTION AS R
+INNER JOIN current_members AS M
+    ON M.MEMBER_ID = R.MEMBER_ID;
+
+-- For completed-mile totals, aggregate only after the join and filter on
+-- STATUS = 'COMPLETED'. CURRENT_COUNTRY_CODE is the member's current country;
+-- retain a country-at-transaction snapshot if historical country is required.
