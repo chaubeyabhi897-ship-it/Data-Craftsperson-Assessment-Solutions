@@ -59,8 +59,7 @@ SELECT
 FROM ranked
 WHERE TRANSACTION_RANK = 1;
 
--- Upsert transaction versions. Re-running the same batch is safe; an older
--- feed version cannot replace a newer FEED_DATE / INGESTED_AT in staging.
+
 MERGE INTO STAGING.STG_REDEMPTION_TRANSACTION AS T
 USING STAGING.WRK_REDEMPTION_TRANSACTIONS AS S
     ON  T.MEMBER_ID = S.MEMBER_ID
@@ -102,10 +101,7 @@ WHEN NOT MATCHED THEN INSERT (
     S.INGESTED_AT
 );
 
--- Join example: the transaction table is one row per redemption, while the
--- country targets hold each member's current profile. MEMBER_ID is the stable
--- join key; joining to names is unsafe, and joining to all staging snapshots
--- would duplicate transaction rows.
+
 WITH current_members AS (
     SELECT MEMBER_ID, MEMBER_NAME, COUNTRY_CODE, TIER_CODE
     FROM TARGET.MEMBER_USA
@@ -135,7 +131,3 @@ SELECT
 FROM STAGING.STG_REDEMPTION_TRANSACTION AS R
 INNER JOIN current_members AS M
     ON M.MEMBER_ID = R.MEMBER_ID;
-
--- For completed-mile totals, aggregate only after the join and filter on
--- STATUS = 'COMPLETED'. CURRENT_COUNTRY_CODE is the member's current country;
--- retain a country-at-transaction snapshot if historical country is required.
