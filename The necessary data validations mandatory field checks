@@ -20,7 +20,7 @@ WHERE TOKEN_COUNT NOT IN (11, 12)
    OR RIGHT(DETAIL_LINE, 1) = '|'
 ORDER BY SOURCE_FILE, SOURCE_ROW_NUMBER;
 
--- 1a. A single file should use one detail layout throughout.
+
 WITH detail_shapes AS (
     SELECT
         SOURCE_FILE,
@@ -35,8 +35,7 @@ GROUP BY SOURCE_FILE
 HAVING COUNT(DISTINCT TOKEN_COUNT) > 1
 ORDER BY SOURCE_FILE;
 
--- 1b. Pre-load required-field/date check on the raw member lines. This catches
--- rows that would otherwise fail the staging table's NOT NULL/date columns.
+
 WITH raw_lines AS (
     SELECT
         SOURCE_FILE,
@@ -95,8 +94,7 @@ WHERE TOKEN_COUNT NOT IN (11, 12)
    OR (POST_CODE IS NOT NULL AND LENGTH(POST_CODE) > 5)
 ORDER BY SOURCE_FILE, SOURCE_ROW_NUMBER;
 
--- 2. Mandatory member fields. Country is operationally required for routing,
--- although the assessment's source-field matrix marks it optional.
+
 SELECT
     COUNT(*) AS STAGED_DETAIL_ROWS,
     COUNT_IF(MEMBER_ID IS NULL OR TRIM(MEMBER_ID) = '') AS MISSING_MEMBER_ID,
@@ -106,9 +104,7 @@ SELECT
 FROM STAGING.STG_MEMBER_PROFILE
 WHERE BATCH_ID = $MEMBER_BATCH_ID;
 
--- 3. Duplicate member IDs within the incoming batch. These rows need
--- latest-wins arbitration; they are not automatically invalid if a member
--- changed country during the batch.
+
 SELECT MEMBER_ID, COUNT(*) AS ROW_COUNT
 FROM STAGING.STG_MEMBER_PROFILE
 WHERE BATCH_ID = $MEMBER_BATCH_ID
@@ -116,8 +112,7 @@ GROUP BY MEMBER_ID
 HAVING COUNT(*) > 1
 ORDER BY ROW_COUNT DESC, MEMBER_ID;
 
--- 3a. The source matrix calls MEMBER_NAME a key. Report repeated normalized
--- names for review; MEMBER_ID remains the routing and join key.
+
 SELECT
     UPPER(TRIM(MEMBER_NAME)) AS NORMALIZED_MEMBER_NAME,
     COUNT(DISTINCT MEMBER_ID) AS DISTINCT_MEMBER_IDS
@@ -127,8 +122,7 @@ GROUP BY UPPER(TRIM(MEMBER_NAME))
 HAVING COUNT(DISTINCT MEMBER_ID) > 1
 ORDER BY DISTINCT_MEMBER_IDS DESC, NORMALIZED_MEMBER_NAME;
 
--- 4. Plausibility checks on profile values. A flight before enrollment is
--- flagged for review; active-code values assume A=active and I=inactive.
+
 SELECT
     MEMBER_ID,
     MEMBER_NAME,
@@ -151,8 +145,6 @@ WHERE BATCH_ID = $MEMBER_BATCH_ID
   )
 ORDER BY MEMBER_ID;
 
--- 4a. Verify that stored AGE_YEARS and IS_STALE_MEMBER agree with the load
--- formulas. A missing LAST_FLIGHT_DATE intentionally yields a NULL stale flag.
 WITH expected_values AS (
     SELECT
         MEMBER_ID,
@@ -192,8 +184,6 @@ WHERE (AGE_YEARS IS NULL AND EXPECTED_AGE_YEARS IS NOT NULL)
        AND IS_STALE_MEMBER <> EXPECTED_STALE_MEMBER)
 ORDER BY MEMBER_ID, SOURCE_FILE, SOURCE_ROW_NUMBER;
 
--- 5. Country values without a configured country target. Add a target and a
--- routing MERGE for each returned code before routing those members.
 SELECT COUNTRY_CODE, COUNT(*) AS MEMBER_COUNT
 FROM STAGING.STG_MEMBER_PROFILE
 WHERE BATCH_ID = $MEMBER_BATCH_ID
@@ -201,8 +191,6 @@ WHERE BATCH_ID = $MEMBER_BATCH_ID
 GROUP BY COUNTRY_CODE
 ORDER BY COUNTRY_CODE;
 
--- 6. Current target key uniqueness across all country tables. This should
--- return no rows; Snowflake standard-table primary keys are not enforced.
 WITH current_members AS (
     SELECT MEMBER_ID, COUNTRY_CODE FROM TARGET.MEMBER_USA
     UNION ALL
@@ -221,8 +209,6 @@ GROUP BY MEMBER_ID
 HAVING COUNT(*) <> 1 OR COUNT(DISTINCT COUNTRY_CODE) <> 1
 ORDER BY MEMBER_ID;
 
--- 6a. Confirm the current-batch latest winners landed in exactly one matching
--- country target. This reuses the routing order from the transformation SQL.
 WITH touched_members AS (
     SELECT DISTINCT MEMBER_ID
     FROM STAGING.STG_MEMBER_PROFILE
@@ -268,9 +254,6 @@ WHERE M.MEMBER_ID IS NULL
    OR M.COUNTRY_CODE <> W.COUNTRY_CODE
 ORDER BY W.MEMBER_ID;
 
--- 7. Mandatory fields and numeric/date sanity checks for the current
--- redemption batch. The JSON sample uses YYYYMMDD dates.
--- 7a. Pre-load checks on the raw JSON records and each array element.
 WITH raw_feed_headers AS (
     SELECT
         LANDING_ROW_ID,
@@ -319,8 +302,6 @@ WHERE MEMBER_ID IS NULL OR TRIM(MEMBER_ID) = ''
    OR STATUS IS NULL OR TRIM(STATUS) = ''
 ORDER BY SOURCE_FILE, LANDING_ROW_ID, TRANSACTION_ID;
 
--- 7b. Mandatory fields and numeric/date sanity checks after the batch is
--- staged. The JSON sample uses YYYYMMDD dates.
 SELECT
     COUNT(*) AS REDEMPTION_ROWS,
     COUNT_IF(MEMBER_ID IS NULL OR TRIM(MEMBER_ID) = '') AS MISSING_MEMBER_ID,
@@ -333,16 +314,12 @@ SELECT
 FROM STAGING.STG_REDEMPTION_TRANSACTION
 WHERE BATCH_ID = $REDEMPTION_BATCH_ID;
 
--- 7c. Transaction key uniqueness across the flattened transaction table.
--- This should return no rows after the MERGE.
 SELECT MEMBER_ID, PARTNER, TRANSACTION_ID, COUNT(*) AS ROW_COUNT
 FROM STAGING.STG_REDEMPTION_TRANSACTION
 GROUP BY MEMBER_ID, PARTNER, TRANSACTION_ID
 HAVING COUNT(*) > 1
 ORDER BY ROW_COUNT DESC, MEMBER_ID, PARTNER, TRANSACTION_ID;
 
--- 7d. Redemption sanity checks. Statuses outside the two sample values are a
--- review item until the producer's complete status domain is documented.
 SELECT
     MEMBER_ID,
     TRANSACTION_ID,
@@ -361,8 +338,6 @@ WHERE BATCH_ID = $REDEMPTION_BATCH_ID
   )
 ORDER BY MEMBER_ID, TRANSACTION_ID;
 
--- 7e. Transactions with no current member profile cannot be enriched by the
--- country-target join. Review late/missing member records before reporting.
 WITH current_member_ids AS (
     SELECT MEMBER_ID FROM TARGET.MEMBER_USA
     UNION
