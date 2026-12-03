@@ -1,12 +1,3 @@
--- Flatten the daily redemption JSON feed into one row per transaction, then
--- show how to join those rows to the latest member profiles.
--- Run in one Snowflake session after creating the DDL tables. Set the batch
--- variable to the redemption batch that has landed, for example:
---   SET REDEMPTION_BATCH_ID = 'redemptions-20240115';
---
--- The stage keeps the latest version of a transaction, keyed by
--- (MEMBER_ID, PARTNER, TRANSACTION_ID). FEED_DATE and INGESTED_AT determine
--- which feed version wins, so a later status update replaces the earlier row.
 
 CREATE OR REPLACE TEMPORARY TABLE STAGING.WRK_REDEMPTION_TRANSACTIONS AS
 WITH flattened AS (
