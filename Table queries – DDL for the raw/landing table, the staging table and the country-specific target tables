@@ -1,0 +1,195 @@
+-- SkyPoints member-profile and redemption-feed DDL (Snowflake)
+-- Run after USE DATABASE <YOUR_DATABASE>; the schemas below are created in
+-- the currently selected database.
+--
+-- Source-model notes from the assessment:
+--   * Member files are pipe-delimited and contain H (header) / D (detail) rows.
+--   * Redemption files are semi-structured JSON documents.
+--   * The field specification includes POST_CODE, but the example detail rows
+--     do not show a separate postal-code value. Confirm the producer's actual
+--     column order before loading. POST_CODE is VARCHAR here to preserve
+--     leading zeroes if the source does provide postal codes.
+--   * The field table labels MEMBER_NAME as a key, while MEMBER_ID is the
+--     stable identity needed to apply the latest-record-wins rule when a
+--     member changes country. The target tables document MEMBER_ID as the key.
+--     Snowflake standard-table primary keys are informational, so enforce
+--     uniqueness in the load/validation process.
+--   * AGE_YEARS and IS_STALE_MEMBER are ETL-populated values. AGE_AS_OF_DATE
+--     records the date used to calculate age. A missing LAST_FLIGHT_DATE
+--     should leave IS_STALE_MEMBER NULL until the business rule is confirmed.
+
+CREATE SCHEMA IF NOT EXISTS RAW;
+CREATE SCHEMA IF NOT EXISTS STAGING;
+CREATE SCHEMA IF NOT EXISTS TARGET;
+
+-- Raw flat-file landing: retain each physical source line exactly as received.
+CREATE TABLE IF NOT EXISTS RAW.MEMBER_PROFILE_LANDING (
+    LANDING_ROW_ID     NUMBER(38, 0) AUTOINCREMENT START 1 INCREMENT 1,
+    BATCH_ID           VARCHAR(100) NOT NULL,
+    SOURCE_FILE        VARCHAR(1024) NOT NULL,
+    SOURCE_ROW_NUMBER  NUMBER(38, 0) NOT NULL,
+    RECORD_TYPE        VARCHAR(1) NOT NULL,
+    RAW_RECORD         VARCHAR NOT NULL,
+    INGESTED_AT        TIMESTAMP_TZ NOT NULL DEFAULT CURRENT_TIMESTAMP()
+);
+
+-- Raw JSON landing: preserve the complete feed object in VARIANT.
+CREATE TABLE IF NOT EXISTS RAW.REDEMPTION_FEED_LANDING (
+    LANDING_ROW_ID        NUMBER(38, 0) AUTOINCREMENT START 1 INCREMENT 1,
+    BATCH_ID              VARCHAR(100) NOT NULL,
+    SOURCE_FILE           VARCHAR(1024) NOT NULL,
+    SOURCE_RECORD_NUMBER  NUMBER(38, 0),
+    RAW_PAYLOAD           VARIANT NOT NULL,
+    INGESTED_AT           TIMESTAMP_TZ NOT NULL DEFAULT CURRENT_TIMESTAMP()
+);
+
+-- Typed member staging: one row per parsed detail record, before latest-wins
+-- deduplication and country routing.
+CREATE TABLE IF NOT EXISTS STAGING.STG_MEMBER_PROFILE (
+    MEMBER_ID          VARCHAR(18) NOT NULL,
+    MEMBER_NAME        VARCHAR(255) NOT NULL,
+    ENROLLMENT_DATE    DATE NOT NULL,
+    LAST_FLIGHT_DATE   DATE,
+    TIER_CODE          VARCHAR(5),
+    AGENT_NAME         VARCHAR(255),
+    STATE_CODE         VARCHAR(5),
+    COUNTRY_CODE       VARCHAR(5) NOT NULL,
+    POST_CODE          VARCHAR(5),
+    DATE_OF_BIRTH      DATE,
+    IS_ACTIVE          VARCHAR(1),
+    AGE_YEARS          NUMBER(3, 0),
+    AGE_AS_OF_DATE     DATE,
+    IS_STALE_MEMBER    BOOLEAN,
+    BATCH_ID           VARCHAR(100) NOT NULL,
+    SOURCE_FILE        VARCHAR(1024) NOT NULL,
+    SOURCE_ROW_NUMBER  NUMBER(38, 0) NOT NULL,
+    INGESTED_AT        TIMESTAMP_TZ NOT NULL,
+    STAGED_AT          TIMESTAMP_TZ NOT NULL DEFAULT CURRENT_TIMESTAMP()
+);
+
+-- Flattened redemption staging: one row per element in RAW_PAYLOAD.redemptions.
+CREATE TABLE IF NOT EXISTS STAGING.STG_REDEMPTION_TRANSACTION (
+    MEMBER_ID          VARCHAR(18) NOT NULL,
+    FEED_DATE          DATE NOT NULL,
+    TRANSACTION_ID     VARCHAR(64) NOT NULL,
+    TRANSACTION_DATE   DATE NOT NULL,
+    PARTNER            VARCHAR(255) NOT NULL,
+    MILES_REDEEMED     NUMBER(18, 0) NOT NULL,
+    STATUS             VARCHAR(30) NOT NULL,
+    BATCH_ID           VARCHAR(100) NOT NULL,
+    SOURCE_FILE        VARCHAR(1024) NOT NULL,
+    INGESTED_AT        TIMESTAMP_TZ NOT NULL,
+    STAGED_AT          TIMESTAMP_TZ NOT NULL DEFAULT CURRENT_TIMESTAMP()
+);
+
+-- Country-specific member targets. These cover the country codes in the
+-- assessment examples; repeat the pattern for additional country codes.
+CREATE TABLE IF NOT EXISTS TARGET.MEMBER_USA (
+    MEMBER_ID          VARCHAR(18) NOT NULL,
+    MEMBER_NAME        VARCHAR(255) NOT NULL,
+    ENROLLMENT_DATE    DATE NOT NULL,
+    LAST_FLIGHT_DATE   DATE,
+    TIER_CODE          VARCHAR(5),
+    AGENT_NAME         VARCHAR(255),
+    STATE_CODE         VARCHAR(5),
+    COUNTRY_CODE       VARCHAR(5) NOT NULL CHECK (COUNTRY_CODE = 'USA'),
+    POST_CODE          VARCHAR(5),
+    DATE_OF_BIRTH      DATE,
+    IS_ACTIVE          VARCHAR(1),
+    AGE_YEARS          NUMBER(3, 0),
+    AGE_AS_OF_DATE     DATE,
+    IS_STALE_MEMBER    BOOLEAN,
+    SOURCE_BATCH_ID    VARCHAR(100) NOT NULL,
+    SOURCE_FILE        VARCHAR(1024) NOT NULL,
+    SOURCE_ROW_NUMBER  NUMBER(38, 0) NOT NULL,
+    UPDATED_AT         TIMESTAMP_TZ NOT NULL DEFAULT CURRENT_TIMESTAMP(),
+    CONSTRAINT PK_MEMBER_USA PRIMARY KEY (MEMBER_ID) NOT ENFORCED
+);
+
+CREATE TABLE IF NOT EXISTS TARGET.MEMBER_INDIA (
+    MEMBER_ID          VARCHAR(18) NOT NULL,
+    MEMBER_NAME        VARCHAR(255) NOT NULL,
+    ENROLLMENT_DATE    DATE NOT NULL,
+    LAST_FLIGHT_DATE   DATE,
+    TIER_CODE          VARCHAR(5),
+    AGENT_NAME         VARCHAR(255),
+    STATE_CODE         VARCHAR(5),
+    COUNTRY_CODE       VARCHAR(5) NOT NULL CHECK (COUNTRY_CODE = 'IND'),
+    POST_CODE          VARCHAR(5),
+    DATE_OF_BIRTH      DATE,
+    IS_ACTIVE          VARCHAR(1),
+    AGE_YEARS          NUMBER(3, 0),
+    AGE_AS_OF_DATE     DATE,
+    IS_STALE_MEMBER    BOOLEAN,
+    SOURCE_BATCH_ID    VARCHAR(100) NOT NULL,
+    SOURCE_FILE        VARCHAR(1024) NOT NULL,
+    SOURCE_ROW_NUMBER  NUMBER(38, 0) NOT NULL,
+    UPDATED_AT         TIMESTAMP_TZ NOT NULL DEFAULT CURRENT_TIMESTAMP(),
+    CONSTRAINT PK_MEMBER_INDIA PRIMARY KEY (MEMBER_ID) NOT ENFORCED
+);
+
+CREATE TABLE IF NOT EXISTS TARGET.MEMBER_PHILIPPINES (
+    MEMBER_ID          VARCHAR(18) NOT NULL,
+    MEMBER_NAME        VARCHAR(255) NOT NULL,
+    ENROLLMENT_DATE    DATE NOT NULL,
+    LAST_FLIGHT_DATE   DATE,
+    TIER_CODE          VARCHAR(5),
+    AGENT_NAME         VARCHAR(255),
+    STATE_CODE         VARCHAR(5),
+    COUNTRY_CODE       VARCHAR(5) NOT NULL CHECK (COUNTRY_CODE = 'PHIL'),
+    POST_CODE          VARCHAR(5),
+    DATE_OF_BIRTH      DATE,
+    IS_ACTIVE          VARCHAR(1),
+    AGE_YEARS          NUMBER(3, 0),
+    AGE_AS_OF_DATE     DATE,
+    IS_STALE_MEMBER    BOOLEAN,
+    SOURCE_BATCH_ID    VARCHAR(100) NOT NULL,
+    SOURCE_FILE        VARCHAR(1024) NOT NULL,
+    SOURCE_ROW_NUMBER  NUMBER(38, 0) NOT NULL,
+    UPDATED_AT         TIMESTAMP_TZ NOT NULL DEFAULT CURRENT_TIMESTAMP(),
+    CONSTRAINT PK_MEMBER_PHILIPPINES PRIMARY KEY (MEMBER_ID) NOT ENFORCED
+);
+
+CREATE TABLE IF NOT EXISTS TARGET.MEMBER_CANADA (
+    MEMBER_ID          VARCHAR(18) NOT NULL,
+    MEMBER_NAME        VARCHAR(255) NOT NULL,
+    ENROLLMENT_DATE    DATE NOT NULL,
+    LAST_FLIGHT_DATE   DATE,
+    TIER_CODE          VARCHAR(5),
+    AGENT_NAME         VARCHAR(255),
+    STATE_CODE         VARCHAR(5),
+    COUNTRY_CODE       VARCHAR(5) NOT NULL CHECK (COUNTRY_CODE = 'CAN'),
+    POST_CODE          VARCHAR(5),
+    DATE_OF_BIRTH      DATE,
+    IS_ACTIVE          VARCHAR(1),
+    AGE_YEARS          NUMBER(3, 0),
+    AGE_AS_OF_DATE     DATE,
+    IS_STALE_MEMBER    BOOLEAN,
+    SOURCE_BATCH_ID    VARCHAR(100) NOT NULL,
+    SOURCE_FILE        VARCHAR(1024) NOT NULL,
+    SOURCE_ROW_NUMBER  NUMBER(38, 0) NOT NULL,
+    UPDATED_AT         TIMESTAMP_TZ NOT NULL DEFAULT CURRENT_TIMESTAMP(),
+    CONSTRAINT PK_MEMBER_CANADA PRIMARY KEY (MEMBER_ID) NOT ENFORCED
+);
+
+CREATE TABLE IF NOT EXISTS TARGET.MEMBER_AUSTRALIA (
+    MEMBER_ID          VARCHAR(18) NOT NULL,
+    MEMBER_NAME        VARCHAR(255) NOT NULL,
+    ENROLLMENT_DATE    DATE NOT NULL,
+    LAST_FLIGHT_DATE   DATE,
+    TIER_CODE          VARCHAR(5),
+    AGENT_NAME         VARCHAR(255),
+    STATE_CODE         VARCHAR(5),
+    COUNTRY_CODE       VARCHAR(5) NOT NULL CHECK (COUNTRY_CODE = 'AU'),
+    POST_CODE          VARCHAR(5),
+    DATE_OF_BIRTH      DATE,
+    IS_ACTIVE          VARCHAR(1),
+    AGE_YEARS          NUMBER(3, 0),
+    AGE_AS_OF_DATE     DATE,
+    IS_STALE_MEMBER    BOOLEAN,
+    SOURCE_BATCH_ID    VARCHAR(100) NOT NULL,
+    SOURCE_FILE        VARCHAR(1024) NOT NULL,
+    SOURCE_ROW_NUMBER  NUMBER(38, 0) NOT NULL,
+    UPDATED_AT         TIMESTAMP_TZ NOT NULL DEFAULT CURRENT_TIMESTAMP(),
+    CONSTRAINT PK_MEMBER_AUSTRALIA PRIMARY KEY (MEMBER_ID) NOT ENFORCED
+);
